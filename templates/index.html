@@ -164,6 +164,24 @@
         <p class="text-xs text-white/50">
           Prompt edits take effect immediately; the agent is rehydrated with the latest instructions.
         </p>
+        <div class="pt-6 mt-4 border-t border-white/5 space-y-3">
+          <div class="flex items-center justify-between flex-wrap gap-3">
+            <div>
+              <p class="label">Evaluation prompt</p>
+              <h3 class="text-lg font-semibold">Response grading rubric</h3>
+            </div>
+            <button id="save-eval-prompt" class="ghost-btn">Save Evaluation Prompt</button>
+          </div>
+          <textarea
+            id="evaluation-editor"
+            rows="4"
+            class="input-field min-h-[120px] font-mono text-sm"
+            placeholder="Explain how responses should be scored from 1-10..."
+          ></textarea>
+          <p class="text-xs text-white/50">
+            The evaluation agent uses this prompt as its system instructions before scoring a response from 1 (unusable) to 10 (excellent).
+          </p>
+        </div>
       </section>
 
       <section class="grid md:grid-cols-2 gap-6">
@@ -236,6 +254,15 @@
             <p class="text-sm text-white/60">Recent tool usage</p>
             <ul id="tool-log" class="text-xs text-white/70 space-y-1"></ul>
           </div>
+          <div class="space-y-2">
+            <div class="flex items-center justify-between">
+              <p class="text-sm text-white/60">Response evaluation</p>
+              <button id="evaluate-response" class="ghost-btn" type="button">Score Latest Response</button>
+            </div>
+            <div id="evaluation-output" class="bg-black/40 rounded-xl text-sm p-4 min-h-[96px] text-white/70">
+              Generate an itinerary, then score it against the evaluation prompt.
+            </div>
+          </div>
         </div>
         <div class="panel p-6 space-y-4">
           <div class="flex items-center justify-between">
@@ -262,9 +289,11 @@
         userId: null,
         profile: null,
         chat: [],
+        evaluation: null,
         pending: {
           itinerary: false,
           chat: false,
+          evaluation: false,
         },
       };
 
@@ -274,9 +303,11 @@
         activeUser: document.getElementById("active-user"),
         profileJson: document.getElementById("profile-json"),
         promptEditor: document.getElementById("prompt-editor"),
+        evaluationEditor: document.getElementById("evaluation-editor"),
         itinerary: document.getElementById("itinerary-output"),
         toolLog: document.getElementById("tool-log"),
         chatLog: document.getElementById("chat-log"),
+        evaluationOutput: document.getElementById("evaluation-output"),
       };
 
       function setItineraryLoading(isLoading) {
@@ -299,6 +330,16 @@
           btn.textContent = isLoading ? "Sending..." : "Send";
         }
         renderChat();
+      }
+
+      function setEvaluationLoading(isLoading) {
+        state.pending.evaluation = isLoading;
+        const btn = document.getElementById("evaluate-response");
+        if (btn) {
+          btn.disabled = isLoading;
+          btn.textContent = isLoading ? "Scoring..." : "Score Latest Response";
+        }
+        renderEvaluation(state.evaluation);
       }
 
       function escapeHtml(value = "") {
@@ -385,6 +426,23 @@
         els.chatLog.scrollTop = els.chatLog.scrollHeight;
       }
 
+      function renderEvaluation(result) {
+        if (state.pending.evaluation) {
+          els.evaluationOutput.textContent = "Scoring response with evaluator agent...";
+          return;
+        }
+        if (!result || typeof result !== "object" || result.score === null || result.score === undefined) {
+          els.evaluationOutput.textContent = "Generate an itinerary, then score it against the evaluation prompt.";
+          return;
+        }
+        const scoreLine = typeof result.score === "number" ? `${result.score}/10` : "Not available";
+        const justification = escapeHtml(result.justification || "No justification provided.");
+        els.evaluationOutput.innerHTML = `
+          <p class="font-semibold text-white">Score: ${scoreLine}</p>
+          <p class="text-white/70 mt-1">${justification}</p>
+        `;
+      }
+
       async function refreshPrompt() {
         const data = await api("/api/system-prompt");
         els.promptEditor.value = data.prompt || "";
@@ -398,6 +456,24 @@
             body: JSON.stringify({ prompt: els.promptEditor.value }),
           });
           setStatus("Prompt updated", "success");
+        } catch (err) {
+          setStatus(err.message, "error");
+        }
+      }
+
+      async function refreshEvaluationPrompt() {
+        const data = await api("/api/evaluation-prompt");
+        els.evaluationEditor.value = data.prompt || "";
+      }
+
+      async function saveEvaluationPrompt(evt) {
+        evt.preventDefault();
+        try {
+          await api("/api/evaluation-prompt", {
+            method: "PUT",
+            body: JSON.stringify({ prompt: els.evaluationEditor.value }),
+          });
+          setStatus("Evaluation prompt updated", "success");
         } catch (err) {
           setStatus(err.message, "error");
         }
@@ -511,11 +587,34 @@
           });
           els.itinerary.textContent = data.itinerary;
           renderToolLog(data.tools);
+          state.evaluation = null;
+          renderEvaluation(state.evaluation);
           setStatus("Itinerary generated", "success");
         } catch (err) {
           setStatus(err.message, "error");
         } finally {
           setItineraryLoading(false);
+        }
+      }
+
+      async function evaluateLatestResponse() {
+        const responseText = (els.itinerary.textContent || "").trim();
+        if (!responseText) {
+          return setStatus("Generate an itinerary before scoring it", "error");
+        }
+        setEvaluationLoading(true);
+        try {
+          const data = await api("/api/evaluate", {
+            method: "POST",
+            body: JSON.stringify({ response: responseText }),
+          });
+          state.evaluation = data.evaluation;
+          renderEvaluation(state.evaluation);
+          setStatus("Evaluation complete", "success");
+        } catch (err) {
+          setStatus(err.message, "error");
+        } finally {
+          setEvaluationLoading(false);
         }
       }
 
@@ -557,6 +656,7 @@
         }
         try {
           await refreshPrompt();
+          await refreshEvaluationPrompt();
           const status = await api("/api/status");
           setStatus(status.status === "ready" ? "Agent online" : "Agent warming up", "success");
         } catch (err) {
@@ -565,6 +665,7 @@
       }
 
       document.getElementById("save-prompt").addEventListener("click", savePrompt);
+      document.getElementById("save-eval-prompt").addEventListener("click", saveEvaluationPrompt);
       document.getElementById("load-form").addEventListener("submit", loadProfile);
       document.getElementById("create-form").addEventListener("submit", createProfile);
       document.getElementById("refresh-profile").addEventListener("click", refreshProfile);
@@ -572,7 +673,9 @@
       document.getElementById("itinerary-form").addEventListener("submit", generateItinerary);
       document.getElementById("chat-form").addEventListener("submit", sendChat);
       document.getElementById("clear-chat").addEventListener("click", clearChat);
+      document.getElementById("evaluate-response").addEventListener("click", evaluateLatestResponse);
 
+      renderEvaluation(null);
       bootstrap();
     </script>
   </body>

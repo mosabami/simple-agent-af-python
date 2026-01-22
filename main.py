@@ -68,8 +68,10 @@ class TravelAgentApp:
         self.config = config
         self.redis: Optional[redis_async.Redis] = None
         self.agent: Any = None
+        self.evaluator_agent: Any = None
         self.provider: Optional[AzureAIProjectAgentProvider] = None
         self.agent_instructions = self._agent_instructions()
+        self.evaluation_prompt = self._default_evaluation_prompt()
         self._credential_cm: Optional[DefaultAzureCredential] = None
         self._provider_cm: Optional[AzureAIProjectAgentProvider] = None
         self._started = False
@@ -94,6 +96,7 @@ class TravelAgentApp:
             self.redis = self._create_redis_client()
             await self._ensure_redis_connection()
             await self._rebuild_agent()
+            await self._rebuild_evaluator()
             self._started = True
         except Exception:
             await self.stop()
@@ -104,6 +107,7 @@ class TravelAgentApp:
             await self.redis.close()
             self.redis = None
         self.agent = None
+        self.evaluator_agent = None
         self.provider = None
         self._started = False
         if self._provider_cm:
@@ -122,9 +126,23 @@ class TravelAgentApp:
             tools=self._build_tools(),
         )
 
+    async def _rebuild_evaluator(self) -> None:
+        if not self.provider:
+            raise RuntimeError("Agent provider unavailable")
+        instructions = self._evaluation_agent_instructions()
+        self.evaluator_agent = await self.provider.create_agent(
+            name="ContosoTravelEvaluator",
+            instructions=instructions,
+            tools=[],
+        )
+
     def _require_agent(self) -> None:
         if not self.agent:
             raise RuntimeError("Agent is not ready yet")
+
+    def _require_evaluator(self) -> None:
+        if not self.evaluator_agent:
+            raise RuntimeError("Evaluation agent is not ready yet")
 
     async def run(self) -> None:
         try:
@@ -348,6 +366,20 @@ class TravelAgentApp:
         result = await self.agent.run(message)
         return self._coerce_agent_output(result)
 
+    async def evaluate_response(self, response_text: str) -> Dict[str, Any]:
+        if not response_text or not response_text.strip():
+            raise ValueError("A response body is required for evaluation.")
+        self._require_evaluator()
+        prompt = (
+            "Assess how well the following Contoso Travel agent reply satisfies the evaluation criteria. "
+            "Score it from 1 (unusable) to 10 (excellent) and explain why.\n\n"
+            "Response to score:\n"
+            f"{response_text.strip()}"
+        )
+        result = await self.evaluator_agent.run(prompt)
+        text = self._coerce_agent_output(result)
+        return self._parse_evaluation_output(text)
+
     async def chat_with_agent(self, user_id: Optional[str], message: str) -> str:
         self._require_agent()
         key = self._conversation_key(user_id)
@@ -379,6 +411,19 @@ class TravelAgentApp:
         self.agent_instructions = text
         if self.provider:
             await self._rebuild_agent()
+
+    def get_evaluation_prompt(self) -> str:
+        return self.evaluation_prompt
+
+    async def update_evaluation_prompt(self, instructions: str) -> None:
+        text = instructions.strip() if instructions else self._default_evaluation_prompt()
+        if not text:
+            text = self._default_evaluation_prompt()
+        if text == self.evaluation_prompt:
+            return
+        self.evaluation_prompt = text
+        if self.provider:
+            await self._rebuild_evaluator()
 
     def recent_tool_activity(self, limit: int = 5) -> List[Dict[str, Any]]:
         if limit <= 0:
@@ -456,6 +501,24 @@ class TravelAgentApp:
             "Responses must include: 1) Overview, 2) Daily plan with activities, 3) Weather highlights with temperatures, 4) Budget or booking notes."
         )
 
+    def _default_evaluation_prompt(self) -> str:
+        return (
+            "You are Contoso Travel Quality Rater. Evaluate travel itineraries for personalization, "
+            "fresh research citations, accurate weather integration, and actionable budgeting guidance. "
+            "Reward concise yet thorough plans that clearly address the traveler profile."
+        )
+
+    def _evaluation_agent_instructions(self) -> str:
+        base = (self.evaluation_prompt or "").strip()
+        if not base:
+            base = self._default_evaluation_prompt()
+        return (
+            f"{base}\n\n"
+            "Always respond with a strict JSON object containing exactly two keys: "
+            "\"score\" (an integer between 1 and 10) and \"justification\" (a single concise sentence). "
+            "Return only JSON with no commentary."
+        )
+
     def _conversation_key(self, user_id: Optional[str]) -> str:
         return user_id or "_anonymous"
 
@@ -492,6 +555,58 @@ class TravelAgentApp:
         if isinstance(text_attr, str) and text_attr.strip():
             return text_attr
         return str(raw)
+
+    def _parse_evaluation_output(self, text: str) -> Dict[str, Any]:
+        raw_text = (text or "").strip()
+        if not raw_text:
+            return {
+                "score": None,
+                "justification": "Evaluator returned an empty response.",
+                "raw_response": raw_text,
+            }
+        candidates = [raw_text]
+        start = raw_text.find("{")
+        end = raw_text.rfind("}")
+        if start != -1 and end != -1 and end > start:
+            candidates.append(raw_text[start : end + 1])
+        for candidate in candidates:
+            try:
+                data = json.loads(candidate)
+            except json.JSONDecodeError:
+                continue
+            try:
+                return self._normalize_eval_payload(data, raw_text)
+            except (ValueError, TypeError):
+                continue
+        return {
+            "score": None,
+            "justification": "Unable to parse evaluator output.",
+            "raw_response": raw_text,
+        }
+
+    def _normalize_eval_payload(self, data: Any, raw_text: str) -> Dict[str, Any]:
+        if not isinstance(data, dict):
+            raise ValueError("Evaluator output must be a JSON object")
+        score_value = data.get("score")
+        if isinstance(score_value, str) and score_value.strip().isdigit():
+            score_value = int(score_value.strip())
+        elif isinstance(score_value, (int, float)):
+            score_value = int(round(score_value))
+        else:
+            score_value = None
+        if score_value is not None:
+            score_value = max(1, min(10, score_value))
+        justification = data.get("justification") or data.get("reason") or data.get("explanation")
+        if justification is None:
+            justification = ""
+        if not isinstance(justification, str):
+            justification = str(justification)
+        justification = justification.strip() or "No justification provided."
+        return {
+            "score": score_value,
+            "justification": justification,
+            "raw_response": raw_text,
+        }
 
 
     def _parse_month_index(self, value: str) -> Optional[int]:

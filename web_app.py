@@ -117,6 +117,23 @@ def create_app() -> Flask:
             return _json_error(str(exc))
         return jsonify({"prompt": agent_app.get_system_prompt()})
 
+    @app.route("/api/evaluation-prompt", methods=["GET", "PUT"])
+    def evaluation_prompt() -> Any:
+        try:
+            runner = _get_runner()
+        except RuntimeError as exc:
+            return _json_error(str(exc), status=503)
+        agent_app = runner.agent_app
+        if request.method == "GET":
+            return jsonify({"prompt": agent_app.get_evaluation_prompt()})
+        data = request.get_json(silent=True) or {}
+        prompt = data.get("prompt", "")
+        try:
+            runner.call(agent_app.update_evaluation_prompt(prompt))
+        except Exception as exc:
+            return _json_error(str(exc))
+        return jsonify({"prompt": agent_app.get_evaluation_prompt()})
+
     @app.route("/api/profile/<user_id>", methods=["GET"])
     def get_profile(user_id: str) -> Any:
         try:
@@ -215,6 +232,21 @@ def create_app() -> Flask:
         except Exception as exc:
             return _json_error(str(exc))
         return jsonify({"reply": reply})
+
+    @app.route("/api/evaluate", methods=["POST"])
+    def evaluate() -> Any:
+        data = request.get_json(silent=True) or {}
+        response_text = (data.get("response") or "").strip()
+        if not response_text:
+            return _json_error("response is required")
+        try:
+            runner = _get_runner()
+            evaluation = runner.call(runner.agent_app.evaluate_response(response_text))
+        except RuntimeError as exc:
+            return _json_error(str(exc), status=503)
+        except Exception as exc:
+            return _json_error(str(exc))
+        return jsonify({"evaluation": evaluation})
 
     return app
 
