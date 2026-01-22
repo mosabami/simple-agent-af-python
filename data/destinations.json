@@ -1,0 +1,97 @@
+[
+  {
+    "city": "Lisbon",
+    "country": "Portugal",
+    "tags": ["food", "history", "coastal", "nightlife", "architecture"],
+    "budgets": ["moderate", "luxury"],
+    "budget_label": "moderate (about $180 USD per day)",
+    "weather": {
+      "apr": {"high_c": 20, "low_c": 13, "conditions": "sunny intervals with Atlantic breeze"},
+      "jun": {"high_c": 26, "low_c": 17, "conditions": "dry and bright"},
+      "sep": {"high_c": 27, "low_c": 18, "conditions": "warm with ocean winds"},
+      "default": {"high_c": 22, "low_c": 15, "conditions": "temperate"}
+    },
+    "focus": [
+      "Pasteis tasting crawl",
+      "Sintra palaces day-trip",
+      "Sunset sailing on Tagus"
+    ],
+    "fallback_rank": 1
+  },
+  {
+    "city": "Kyoto",
+    "country": "Japan",
+    "tags": ["culture", "history", "food", "nature"],
+    "budgets": ["moderate", "luxury"],
+    "budget_label": "moderate (about $220 USD per day)",
+    "weather": {
+      "mar": {"high_c": 14, "low_c": 4, "conditions": "breezy with early blossoms"},
+      "apr": {"high_c": 20, "low_c": 9, "conditions": "peak cherry blossoms"},
+      "nov": {"high_c": 17, "low_c": 7, "conditions": "crisp maple foliage"},
+      "default": {"high_c": 18, "low_c": 9, "conditions": "temperate"}
+    },
+    "focus": [
+      "Arashiyama bamboo sunrise",
+      "Kaiseki dinner in Gion",
+      "Cycling Philosopher's Path"
+    ],
+    "fallback_rank": 2
+  },
+  {
+    "city": "Mexico City",
+    "country": "Mexico",
+    "tags": ["food", "art", "nightlife", "history"],
+    "budgets": ["shoestring", "moderate"],
+    "budget_label": "shoestring to moderate (about $120 USD per day)",
+    "weather": {
+      "feb": {"high_c": 24, "low_c": 8, "conditions": "dry sunshine"},
+      "jul": {"high_c": 22, "low_c": 12, "conditions": "warm afternoons with brief showers"},
+      "oct": {"high_c": 22, "low_c": 9, "conditions": "mild evenings"},
+      "default": {"high_c": 23, "low_c": 10, "conditions": "spring-like"}
+    },
+    "focus": [
+      "Street-food hop through Roma",
+      "Xochimilco trajinera afternoon",
+      "Museo Frida Kahlo private slot"
+    ],
+    "fallback_rank": 3
+  },
+  {
+    "city": "Reykjavik",
+    "country": "Iceland",
+    "tags": ["adventure", "nature", "wellness", "nightlife"],
+    "budgets": ["moderate", "luxury"],
+    "budget_label": "premium (about $260 USD per day)",
+    "weather": {
+      "feb": {"high_c": 3, "low_c": -2, "conditions": "snow showers, northern lights potential"},
+      "jun": {"high_c": 12, "low_c": 6, "conditions": "midnight sun"},
+      "nov": {"high_c": 4, "low_c": -1, "conditions": "crisp with aurora chances"},
+      "default": {"high_c": 7, "low_c": 1, "conditions": "cool and coastal"}
+    },
+    "focus": [
+      "Blue Lagoon geothermal morning",
+      "Golden Circle jeep loop",
+      "Harpa concert night"
+    ],
+    "fallback_rank": 4
+  },
+  {
+    "city": "Cape Town",
+    "country": "South Africa",
+    "tags": ["nature", "adventure", "food", "coastal"],
+    "budgets": ["shoestring", "moderate", "luxury"],
+    "budget_label": "flexible (about $150 USD per day)",
+    "weather": {
+      "jan": {"high_c": 27, "low_c": 16, "conditions": "sunny beach days"},
+      "may": {"high_c": 20, "low_c": 11, "conditions": "cooler with vineyards harvest"},
+      "sep": {"high_c": 19, "low_c": 9, "conditions": "wildflower season"},
+      "default": {"high_c": 22, "low_c": 13, "conditions": "mediterranean"}
+    },
+    "focus": [
+      "Table Mountain sunrise hike",
+      "Stellenbosch wine cycle",
+      "Sea kayak with penguins"
+    ],
+    "fallback_rank": 5
+  }
+]

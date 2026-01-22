@@ -1,4 +1,6 @@
 openai>=1.0.0
 azure-identity>=1.17.0
+python-dotenv>=1.0.0
+redis>=5.0.0
 --pre
 agent-framework
