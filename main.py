@@ -1,19 +1,21 @@
 import asyncio
+import calendar
 import json
+import logging
 import os
 from dataclasses import dataclass
-from pathlib import Path
-from typing import Annotated, Any, Dict, List, Optional
+from datetime import date, datetime
+from typing import Annotated, Any, Dict, List, Optional, Tuple
 
-from agent_framework import ai_function
+from agent_framework import HostedWebSearchTool, ai_function
 from agent_framework.azure import AzureAIProjectAgentProvider
 from azure.identity.aio import DefaultAzureCredential
 from dotenv import load_dotenv
+import httpx
 from redis import asyncio as redis_async
 
 
-BASE_DIR = Path(__file__).resolve().parent
-DESTINATIONS_FILE = BASE_DIR / "data" / "destinations.json"
+logger = logging.getLogger(__name__)
 
 
 def _parse_bool(value: Optional[str], default: bool = True) -> bool:
@@ -21,26 +23,6 @@ def _parse_bool(value: Optional[str], default: bool = True) -> bool:
         return default
     return value.strip().lower() in {"1", "true", "yes", "y", "on"}
 
-
-def load_destination_library(path: Path = DESTINATIONS_FILE) -> List[Dict[str, Any]]:
-    try:
-        with path.open("r", encoding="utf-8") as stream:
-            raw_data: List[Dict[str, Any]] = json.load(stream)
-    except FileNotFoundError as exc:
-        raise FileNotFoundError(f"Destination catalog not found at {path}") from exc
-    except json.JSONDecodeError as exc:
-        raise ValueError(f"Destination catalog JSON is invalid: {exc}") from exc
-
-    catalog: List[Dict[str, Any]] = []
-    for entry in raw_data:
-        catalog.append(
-            {
-                **entry,
-                "_tags_set": {tag.strip().lower() for tag in entry.get("tags", [])},
-                "_budgets_set": {budget.strip().lower() for budget in entry.get("budgets", [])},
-            }
-        )
-    return catalog
 
 
 @dataclass
@@ -82,42 +64,78 @@ class TravelAgentConfig:
 
 
 class TravelAgentApp:
-    def __init__(self, config: TravelAgentConfig, destinations: List[Dict[str, Any]]) -> None:
+    def __init__(self, config: TravelAgentConfig) -> None:
         self.config = config
-        self.destination_library = destinations
         self.redis: Optional[redis_async.Redis] = None
         self.agent: Any = None
+        self.provider: Optional[AzureAIProjectAgentProvider] = None
+        self.agent_instructions = self._agent_instructions()
+        self._credential_cm: Optional[DefaultAzureCredential] = None
+        self._provider_cm: Optional[AzureAIProjectAgentProvider] = None
+        self._started = False
         self.current_user_id: Optional[str] = None
         self.current_profile: Optional[Dict[str, Any]] = None
         self.profile_cache: Dict[str, Dict[str, Any]] = {}
         self.tool_log: List[Dict[str, Any]] = []
+        self.conversation_history: Dict[str, List[Dict[str, str]]] = {}
+
+    async def start(self) -> None:
+        if self._started:
+            return
+        try:
+            self._credential_cm = DefaultAzureCredential()
+            await self._credential_cm.__aenter__()
+            self._provider_cm = AzureAIProjectAgentProvider(
+                credential=self._credential_cm,
+                project_endpoint=self.config.endpoint,
+                model=self.config.model,
+            )
+            self.provider = await self._provider_cm.__aenter__()
+            self.redis = self._create_redis_client()
+            await self._ensure_redis_connection()
+            await self._rebuild_agent()
+            self._started = True
+        except Exception:
+            await self.stop()
+            raise
+
+    async def stop(self) -> None:
+        if self.redis:
+            await self.redis.close()
+            self.redis = None
+        self.agent = None
+        self.provider = None
+        self._started = False
+        if self._provider_cm:
+            await self._provider_cm.__aexit__(None, None, None)
+            self._provider_cm = None
+        if self._credential_cm:
+            await self._credential_cm.__aexit__(None, None, None)
+            self._credential_cm = None
+
+    async def _rebuild_agent(self) -> None:
+        if not self.provider:
+            raise RuntimeError("Agent provider unavailable")
+        self.agent = await self.provider.create_agent(
+            name="ContosoTravelAgent",
+            instructions=self.agent_instructions,
+            tools=self._build_tools(),
+        )
+
+    def _require_agent(self) -> None:
+        if not self.agent:
+            raise RuntimeError("Agent is not ready yet")
 
     async def run(self) -> None:
         try:
-            async with (
-                DefaultAzureCredential() as credential,
-                AzureAIProjectAgentProvider(
-                    credential=credential,
-                    project_endpoint=self.config.endpoint,
-                    model=self.config.model,
-                ) as provider,
-            ):
-                self.redis = self._create_redis_client()
-                await self._ensure_redis_connection()
-                self.agent = await provider.create_agent(
-                    name="ContosoTravelAgent",
-                    instructions=self._agent_instructions(),
-                    tools=self._build_tools(),
-                )
-                print("=== Contoso Travel Agent ===")
-                print("Manage traveler preferences, then plan journeys with option 5.")
-                await self._menu_loop()
+            await self.start()
+            print("=== Contoso Travel Agent ===")
+            print("Manage traveler preferences, then plan journeys with option 5.")
+            await self._menu_loop()
         except Exception as exc:
             print(f"Travel agent stopped: {exc}")
         finally:
-            if self.redis:
-                await self.redis.close()
-                self.redis = None
+            await self.stop()
 
     async def _menu_loop(self) -> None:
         actions = {
@@ -159,7 +177,7 @@ class TravelAgentApp:
         user_id = self._prompt("Enter the user id to load")
         if not user_id:
             return
-        profile = await self._fetch_profile(user_id, use_cache=False)
+        profile = await self.load_profile(user_id, use_cache=False)
         if not profile:
             print("Profile not found.")
             return
@@ -176,17 +194,7 @@ class TravelAgentApp:
         interests = self._prompt_list("Interests (comma separated, e.g., food, hiking)")
         preferred_months = self._prompt_list("Preferred travel months (comma separated)")
 
-        profile = {
-            "user_id": user_id,
-            "preferences": {
-                "budget": budget,
-                "interests": interests,
-                "preferred_months": preferred_months,
-            },
-        }
-        await self._save_profile(profile)
-        self.current_user_id = user_id
-        self.current_profile = profile
+        profile = await self.create_profile(user_id, budget, interests, preferred_months)
         print("Profile created and saved.")
 
     async def _view_preferences_flow(self) -> None:
@@ -214,14 +222,14 @@ class TravelAgentApp:
             allow_empty=True,
         )
 
-        if budget:
-            prefs["budget"] = budget
-        if interests_input:
-            prefs["interests"] = self._split_list(interests_input)
-        if months_input:
-            prefs["preferred_months"] = self._split_list(months_input)
-
-        await self._save_profile(self.current_profile)
+        interests = self._split_list(interests_input) if interests_input else None
+        months = self._split_list(months_input) if months_input else None
+        self.current_profile = await self.update_profile_preferences(
+            self.current_user_id,
+            budget=budget or None,
+            interests=interests,
+            preferred_months=months,
+        )
         print("Preferences updated.")
 
     async def _generate_itinerary_flow(self) -> None:
@@ -240,16 +248,12 @@ class TravelAgentApp:
             allow_empty=True,
         ) or preferred_list[0]
 
-        message = (
-            "You are planning a trip. Use the Redis tools to pull the latest profile, "
-            "and destination_research_helper for weather and ideas. "
-            f"Traveler id: {self.current_user_id}. "
-            f"Known preferences: {json.dumps(self.current_profile['preferences'])}. "
-            f"Plan for {days} days targeting {preferred_month}."
-        )
-
         try:
-            response = await self.agent.run(message)
+            response = await self.generate_itinerary_for_user(
+                self.current_user_id,
+                int(days) if days.isdigit() else 3,
+                preferred_month,
+            )
             print("\nItinerary Suggestion:\n")
             print(response)
             self._print_tool_summary()
@@ -277,10 +281,109 @@ class TravelAgentApp:
                 )
 
             try:
-                reply = await self.agent.run(context)
+                reply = await self.chat_with_agent(self.current_user_id, user_text)
                 print(f"Agent: {reply}\n")
             except Exception as exc:
                 print(f"Agent error: {exc}")
+
+    async def load_profile(self, user_id: str, use_cache: bool = True) -> Optional[Dict[str, Any]]:
+        return await self._fetch_profile(user_id, use_cache=use_cache)
+
+    async def create_profile(
+        self,
+        user_id: str,
+        budget: Optional[str],
+        interests: List[str],
+        preferred_months: List[str],
+    ) -> Dict[str, Any]:
+        profile = self._empty_profile(user_id)
+        prefs = profile["preferences"]
+        prefs["budget"] = budget or ""
+        prefs["interests"] = interests
+        prefs["preferred_months"] = preferred_months
+        await self._save_profile(profile)
+        self.current_user_id = user_id
+        self.current_profile = profile
+        return profile
+
+    async def update_profile_preferences(
+        self,
+        user_id: str,
+        budget: Optional[str] = None,
+        interests: Optional[List[str]] = None,
+        preferred_months: Optional[List[str]] = None,
+    ) -> Dict[str, Any]:
+        profile = await self._fetch_profile(user_id, use_cache=False) or self._empty_profile(user_id)
+        prefs = profile["preferences"]
+        if budget is not None:
+            prefs["budget"] = budget
+        if interests is not None:
+            prefs["interests"] = interests
+        if preferred_months is not None:
+            prefs["preferred_months"] = preferred_months
+        await self._save_profile(profile)
+        self.current_user_id = user_id
+        self.current_profile = profile
+        return profile
+
+    async def generate_itinerary_for_user(
+        self,
+        user_id: str,
+        days: int,
+        travel_month: Optional[str] = None,
+    ) -> str:
+        profile = await self._fetch_profile(user_id)
+        if not profile:
+            raise ValueError("Profile not found.")
+        preferred_list = profile["preferences"].get("preferred_months") or ["flexible"]
+        month = travel_month or preferred_list[0]
+        message = (
+            "You are planning a trip. Use the Redis tools to pull the latest profile, "
+            "call the hosted web search tool for fresh ideas, and weather_snapshot for temperatures. "
+            f"Traveler id: {user_id}. "
+            f"Known preferences: {json.dumps(profile['preferences'])}. "
+            f"Plan for {days} days targeting {month}."
+        )
+        self._require_agent()
+        result = await self.agent.run(message)
+        return self._coerce_agent_output(result)
+
+    async def chat_with_agent(self, user_id: Optional[str], message: str) -> str:
+        self._require_agent()
+        key = self._conversation_key(user_id)
+        context_parts: List[str] = []
+        if user_id:
+            profile = await self._fetch_profile(user_id)
+            if profile:
+                context_parts.append(
+                    f"Traveler id {user_id} context: {json.dumps(profile['preferences'])}."
+                )
+        transcript = self._conversation_transcript(key)
+        if transcript:
+            context_parts.append("Conversation so far:\n" + transcript)
+        context_parts.append(f"Traveler says: {message}")
+        context = "\n\n".join(context_parts)
+        self._record_conversation(key, "user", message)
+        result = await self.agent.run(context)
+        response_text = self._coerce_agent_output(result)
+        self._record_conversation(key, "agent", response_text)
+        return response_text
+
+    def get_system_prompt(self) -> str:
+        return self.agent_instructions
+
+    async def update_system_prompt(self, instructions: str) -> None:
+        text = instructions.strip() if instructions else self._agent_instructions()
+        if text == self.agent_instructions:
+            return
+        self.agent_instructions = text
+        if self.provider:
+            await self._rebuild_agent()
+
+    def recent_tool_activity(self, limit: int = 5) -> List[Dict[str, Any]]:
+        if limit <= 0:
+            return []
+        return self.tool_log[-limit:]
 
     def _build_tools(self) -> List[Any]:
         @ai_function(name="load_user_profile", description="Read a traveler profile from Redis cache")
@@ -317,31 +420,148 @@ class TravelAgentApp:
             return profile
 
         @ai_function(
-            name="destination_research_helper",
-            description="Suggest destinations with weather insights based on interests, month, and budget",
+            name="weather_snapshot",
+            description="Retrieve average highs/lows for a destination during a future travel month",
         )
-        async def destination_research_helper(
-            travel_month: Annotated[str, "Target travel month (e.g., April)"],
-            interests: Annotated[List[str], "Traveler interest list"],
-            budget: Annotated[str, "Budget label"],
+        async def weather_snapshot_tool(
+            location: Annotated[str, "City or region to research"],
+            travel_month: Annotated[str, "Target travel month (e.g., July)"],
         ) -> Dict[str, Any]:
-            data = self._lookup_destinations(interests, travel_month, budget)
+            month_label = self._normalize_month_label(travel_month)
+            summary = await self._fetch_weather_snapshot(location, month_label)
             self._record_tool_usage(
-                "destination_research_helper",
-                {"month": travel_month, "budget": budget, "interest_count": len(interests)},
+                "weather_snapshot",
+                {"location": location, "month": month_label, "available": bool(summary)},
             )
-            return data
+            return {
+                "location": location,
+                "month": month_label,
+                "summary": summary or "Weather data unavailable",
+            }
 
-        return [load_user_profile_tool, save_user_profile_tool, destination_research_helper]
+        return [
+            load_user_profile_tool,
+            save_user_profile_tool,
+            weather_snapshot_tool,
+            HostedWebSearchTool(),
+        ]
 
     def _agent_instructions(self) -> str:
         return (
             "You are Contoso Travel Planner, an Azure OpenAI-powered travel concierge. "
             "Always call load_user_profile with the provided traveler id before planning so that redis-stored preferences guide you. "
-            "Use destination_research_helper whenever you need destination or weather intel and cite the insights in your response. "
+            "Use the Azure AI web search tool (connected via Bing) for live travel research and cite trustworthy links in every long-form answer. "
+            "When you need verified temperature ranges, call weather_snapshot to pull climatology data before finalizing an itinerary. "
             "When the traveler clarifies new preferences, call save_user_profile to persist them. "
             "Responses must include: 1) Overview, 2) Daily plan with activities, 3) Weather highlights with temperatures, 4) Budget or booking notes."
         )
+
+    def _conversation_key(self, user_id: Optional[str]) -> str:
+        return user_id or "_anonymous"
+
+    def _record_conversation(self, key: str, role: str, content: str) -> None:
+        history = self.conversation_history.setdefault(key, [])
+        history.append({"role": role, "content": content})
+        if len(history) > 20:
+            self.conversation_history[key] = history[-20:]
+
+    def _conversation_transcript(self, key: str, limit: int = 10) -> str:
+        history = self.conversation_history.get(key, [])
+        if not history:
+            return ""
+        lines: List[str] = []
+        for entry in history[-limit:]:
+            speaker = "Traveler" if entry.get("role") == "user" else "Agent"
+            lines.append(f"{speaker}: {entry.get('content', '')}")
+        return "\n".join(lines)
+
+    def _coerce_agent_output(self, raw: Any) -> str:
+        if raw is None:
+            return ""
+        if isinstance(raw, str):
+            return raw
+        text = getattr(raw, "output_text", None)
+        if callable(text):
+            try:
+                text = text()
+            except Exception:
+                text = None
+        if isinstance(text, str) and text.strip():
+            return text
+        text_attr = getattr(raw, "text", None)
+        if isinstance(text_attr, str) and text_attr.strip():
+            return text_attr
+        return str(raw)
+
+
+    def _parse_month_index(self, value: str) -> Optional[int]:
+        if not value:
+            return None
+        cleaned = value.strip()
+        candidates = [cleaned, cleaned.title(), cleaned[:3].title()]
+        for candidate in candidates:
+            if not candidate:
+                continue
+            for fmt in ("%B", "%b"):
+                try:
+                    return datetime.strptime(candidate, fmt).month
+                except ValueError:
+                    continue
+        return None
+
+    async def _fetch_weather_snapshot(
+        self,
+        location: str,
+        month_label: str,
+        lat: Optional[float] = None,
+        lon: Optional[float] = None,
+    ) -> Optional[str]:
+        month_index = self._parse_month_index(month_label)
+        if not month_index:
+            return None
+        year = date.today().year
+        start_date, end_date = self._month_date_window(year, month_index)
+        async with httpx.AsyncClient(timeout=10.0) as client:
+            lat_value = lat
+            lon_value = lon
+            if lat_value is None or lon_value is None:
+                params = {
+                    "name": location,
+                    "count": 1,
+                    "language": "en",
+                    "format": "json",
+                }
+                geo_resp = await client.get("https://geocoding-api.open-meteo.com/v1/search", params=params)
+                geo_resp.raise_for_status()
+                geo_data = geo_resp.json()
+                results = geo_data.get("results") or []
+                if not results:
+                    return None
+                place = results[0]
+                lat_value = place.get("latitude")
+                lon_value = place.get("longitude")
+                if lat_value is None or lon_value is None:
+                    return None
+            climate_params = {
+                "latitude": lat_value,
+                "longitude": lon_value,
+                "start_date": start_date.isoformat(),
+                "end_date": end_date.isoformat(),
+                "daily": "temperature_2m_max,temperature_2m_min",
+                "models": "best_match",
+            }
+            climate_resp = await client.get("https://climate-api.open-meteo.com/v1/climate", params=climate_params)
+            climate_resp.raise_for_status()
+            climate_data = climate_resp.json().get("daily") or {}
+            highs = climate_data.get("temperature_2m_max") or []
+            lows = climate_data.get("temperature_2m_min") or []
+            if not highs or not lows:
+                return None
+            return f"Avg highs {highs[0]:.1f}°C / lows {lows[0]:.1f}°C"
+
+    def _month_date_window(self, year: int, month_index: int) -> Tuple[date, date]:
+        last_day = calendar.monthrange(year, month_index)[1]
+        return date(year, month_index, 1), date(year, month_index, last_day)
 
     def _create_redis_client(self) -> redis_async.Redis:
         host_value = self.config.redis_host.strip()
@@ -402,54 +622,6 @@ class TravelAgentApp:
             raise RuntimeError(f"Redis write failed: {exc}") from exc
         self.profile_cache[profile["user_id"]] = profile
 
-    def _lookup_destinations(
-        self,
-        interests: List[str],
-        travel_month: str,
-        budget: str,
-    ) -> Dict[str, Any]:
-        month_key = self._normalize_month_key(travel_month)
-        normalized_month = self._normalize_month_label(travel_month)
-        interests_lower = {item.strip().lower() for item in interests if item}
-        budget_lower = budget.strip().lower()
-
-        suggestions: List[Dict[str, Any]] = []
-        for entry in self.destination_library:
-            tags_set = entry.get("_tags_set") or {tag.strip().lower() for tag in entry.get("tags", [])}
-            budgets_set = entry.get("_budgets_set") or {budget.strip().lower() for budget in entry.get("budgets", [])}
-            matched = sorted(interests_lower & tags_set)
-            score = len(matched)
-            if budget_lower in budgets_set:
-                score += 2
-            weather = entry["weather"].get(month_key) or entry["weather"]["default"]
-            suggestions.append(
-                {
-                    "city": entry["city"],
-                    "country": entry["country"],
-                    "matched_interests": matched,
-                    "estimated_budget": entry["budget_label"],
-                    "weather_summary": f"High {weather['high_c']}C / Low {weather['low_c']}C - {weather['conditions']}",
-                    "activities": entry["focus"],
-                    "score": score,
-                    "fallback_rank": entry["fallback_rank"],
-                }
-            )
-
-        suggestions.sort(key=lambda item: (-item["score"], item["fallback_rank"]))
-        trimmed: List[Dict[str, Any]] = []
-        for suggestion in suggestions[:3]:
-            suggestion.pop("score", None)
-            suggestion.pop("fallback_rank", None)
-            trimmed.append(suggestion)
-
-        return {"month": normalized_month, "recommendations": trimmed}
-
-    def _normalize_month_key(self, value: str) -> str:
-        if not value:
-            return "default"
-        cleaned = value.strip().lower()
-        return cleaned[:3] if len(cleaned) >= 3 else cleaned
-
     def _normalize_month_label(self, value: str) -> str:
         if not value:
             return "flexible months"
@@ -490,13 +662,7 @@ async def main() -> None:
         print(f"Configuration error: {err}")
         return
 
-    try:
-        destinations = load_destination_library()
-    except (FileNotFoundError, ValueError) as err:
-        print(f"Destination data error: {err}")
-        return
-
-    app = TravelAgentApp(config, destinations)
+    app = TravelAgentApp(config)
     await app.run()
 
 

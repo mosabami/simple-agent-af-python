@@ -1,0 +1,579 @@
+<!doctype html>
+<html lang="en" class="dark">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Contoso Travel Agent Lab</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@400;500;600&display=swap"
+      rel="stylesheet"
+    />
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script>
+      tailwind.config = {
+        darkMode: "class",
+        theme: {
+          extend: {
+            fontFamily: {
+              display: ["Space Grotesk", "sans-serif"],
+            },
+            colors: {
+              canvas: "#030712",
+              surface: "#0f172a",
+              card: "#111827",
+              accent: "#22d3ee",
+              accentMuted: "#0ea5e9",
+            },
+          },
+        },
+      };
+    </script>
+    <style>
+      body {
+        font-family: "Space Grotesk", sans-serif;
+        background: radial-gradient(circle at top, rgba(34, 211, 238, 0.15), transparent 45%),
+          radial-gradient(circle at 20% 20%, rgba(14, 165, 233, 0.25), transparent 30%),
+          #030712;
+        min-height: 100vh;
+      }
+
+      .panel {
+        border: 1px solid rgba(255, 255, 255, 0.05);
+        border-radius: 1.25rem;
+        background: linear-gradient(180deg, rgba(15, 23, 42, 0.85), rgba(17, 24, 39, 0.95));
+        backdrop-filter: blur(18px);
+        box-shadow: 0 20px 35px rgba(0, 0, 0, 0.45);
+        transition: box-shadow 250ms ease;
+      }
+
+      .panel:hover {
+        box-shadow: 0 35px 55px rgba(0, 0, 0, 0.6);
+      }
+
+      .label {
+        font-size: 0.65rem;
+        letter-spacing: 0.3em;
+        text-transform: uppercase;
+        color: rgba(255, 255, 255, 0.6);
+      }
+
+      .input-field {
+        width: 100%;
+        border-radius: 0.9rem;
+        background: rgba(255, 255, 255, 0.05);
+        border: 1px solid rgba(255, 255, 255, 0.12);
+        padding: 0.55rem 1rem;
+        color: #fff;
+        caret-color: #22d3ee;
+        transition: border 200ms ease;
+      }
+
+      .input-field::placeholder {
+        color: rgba(255, 255, 255, 0.35);
+      }
+
+      .input-field:focus {
+        outline: none;
+        border-color: #22d3ee;
+        box-shadow: 0 0 0 1px rgba(34, 211, 238, 0.3);
+      }
+
+      .primary-btn {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        border-radius: 0.9rem;
+        background: linear-gradient(135deg, #0ea5e9, #22d3ee);
+        padding: 0.6rem 1.2rem;
+        font-weight: 600;
+        color: #030712;
+        transition: transform 200ms ease, box-shadow 200ms ease;
+      }
+
+      .primary-btn:hover {
+        transform: translateY(-1px);
+        box-shadow: 0 10px 25px rgba(14, 165, 233, 0.35);
+      }
+
+      .primary-btn[disabled] {
+        opacity: 0.55;
+        cursor: not-allowed;
+        transform: none;
+        box-shadow: none;
+      }
+
+      .ghost-btn {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        border-radius: 0.9rem;
+        border: 1px solid rgba(255, 255, 255, 0.25);
+        padding: 0.45rem 0.9rem;
+        color: rgba(255, 255, 255, 0.75);
+        transition: border 200ms ease, color 200ms ease;
+      }
+
+      .ghost-btn:hover {
+        border-color: #22d3ee;
+        color: #22d3ee;
+      }
+    </style>
+  </head>
+  <body class="text-white">
+    <div class="max-w-6xl mx-auto px-4 py-10 space-y-10">
+      <header class="space-y-4">
+        <p class="label">Azure AI travel lab</p>
+        <div class="flex flex-col gap-4 lg:flex-row lg:items-end">
+          <div class="flex-1">
+            <h1 class="text-3xl font-semibold">Contoso Travel Agent Workbench</h1>
+            <p class="text-white/70 mt-1">
+              Manage traveler profiles, iterate on prompts, and observe itinerary quality from a single dark-mode surface infused with shadcn-inspired styling.
+            </p>
+          </div>
+          <div class="panel px-5 py-4 flex flex-col gap-2 lg:w-80" id="status-card">
+            <p class="label">Runtime</p>
+            <p class="text-lg font-semibold" id="runtime-status">Initializing...</p>
+            <p class="text-sm text-white/60" id="runtime-detail">Preparing agent, redis, and destination data.</p>
+          </div>
+        </div>
+      </header>
+
+      {% if startup_error %}
+      <div class="panel p-4 border-rose-500/40">
+        <p class="text-rose-300 font-semibold">Startup issue detected:</p>
+        <p class="text-sm text-rose-200/80 mt-1">{{ startup_error }}</p>
+      </div>
+      {% endif %}
+
+      <section class="panel p-6 space-y-4">
+        <div class="flex items-center justify-between flex-wrap gap-3">
+          <div>
+            <p class="label">System prompt</p>
+            <h2 class="text-xl font-semibold">Contoso Prompt Studio</h2>
+          </div>
+          <button id="save-prompt" class="primary-btn">Save Prompt</button>
+        </div>
+        <textarea
+          id="prompt-editor"
+          rows="5"
+          class="input-field min-h-[160px] font-mono text-sm"
+          placeholder="Describe how the agent should think..."
+        ></textarea>
+        <p class="text-xs text-white/50">
+          Prompt edits take effect immediately; the agent is rehydrated with the latest instructions.
+        </p>
+      </section>
+
+      <section class="grid md:grid-cols-2 gap-6">
+        <div class="panel p-6 space-y-4">
+          <div class="flex items-center justify-between">
+            <div>
+              <p class="label">Load profile</p>
+              <h3 class="text-lg font-semibold">Traveler login</h3>
+            </div>
+            <span class="text-sm text-white/60" id="active-user">No traveler loaded</span>
+          </div>
+          <form id="load-form" class="space-y-3">
+            <input type="text" id="load-user" class="input-field" placeholder="Traveler user_id" />
+            <button class="primary-btn w-full" type="submit">Load Profile</button>
+          </form>
+        </div>
+        <div class="panel p-6 space-y-4">
+          <p class="label">Create profile</p>
+          <h3 class="text-lg font-semibold">New explorer</h3>
+          <form id="create-form" class="space-y-3">
+            <input type="text" id="create-user" class="input-field" placeholder="user_id" />
+            <input type="text" id="create-budget" class="input-field" placeholder="Budget (shoestring/moderate/luxury)" />
+            <input type="text" id="create-interests" class="input-field" placeholder="Interests e.g. food, hiking" />
+            <input type="text" id="create-months" class="input-field" placeholder="Preferred months e.g. April, May" />
+            <button class="primary-btn w-full" type="submit">Create & Save</button>
+          </form>
+        </div>
+      </section>
+
+      <section class="panel p-6 space-y-4">
+        <div class="flex items-center justify-between">
+          <div>
+            <p class="label">Preferences</p>
+            <h3 class="text-lg font-semibold">View & update</h3>
+          </div>
+          <button id="refresh-profile" class="ghost-btn" type="button">Refresh</button>
+        </div>
+        <div class="grid md:grid-cols-2 gap-6">
+          <div class="space-y-3">
+            <p class="text-sm text-white/60">Current preferences</p>
+            <pre id="profile-json" class="bg-black/40 rounded-xl text-xs p-4 overflow-x-auto min-h-[160px]">No traveler selected.</pre>
+          </div>
+          <form id="update-form" class="space-y-3">
+            <input type="text" id="update-budget" class="input-field" placeholder="New budget" />
+            <input type="text" id="update-interests" class="input-field" placeholder="New interests" />
+            <input type="text" id="update-months" class="input-field" placeholder="New months" />
+            <button class="primary-btn w-full" type="submit">Apply Updates</button>
+          </form>
+        </div>
+      </section>
+
+      <section class="grid lg:grid-cols-2 gap-6">
+        <div class="panel p-6 space-y-4">
+          <div>
+            <p class="label">Itinerary lab</p>
+            <h3 class="text-lg font-semibold">Generate plan</h3>
+          </div>
+          <form id="itinerary-form" class="space-y-3">
+            <div class="grid grid-cols-2 gap-3">
+              <input type="number" min="1" id="trip-days" class="input-field" value="3" placeholder="Days" />
+              <input type="text" id="trip-month" class="input-field" placeholder="Target month" />
+            </div>
+            <button id="itinerary-submit" class="primary-btn w-full" type="submit">Generate Itinerary</button>
+          </form>
+          <div>
+            <p class="text-sm text-white/60">Suggested plan</p>
+            <pre id="itinerary-output" class="bg-black/40 rounded-xl text-sm p-4 min-h-[160px] whitespace-pre-wrap"></pre>
+          </div>
+          <div>
+            <p class="text-sm text-white/60">Recent tool usage</p>
+            <ul id="tool-log" class="text-xs text-white/70 space-y-1"></ul>
+          </div>
+        </div>
+        <div class="panel p-6 space-y-4">
+          <div class="flex items-center justify-between">
+            <div>
+              <p class="label">Chat mode</p>
+              <h3 class="text-lg font-semibold">Conversational test rig</h3>
+            </div>
+            <button id="clear-chat" class="ghost-btn" type="button">Clear chat</button>
+          </div>
+          <div id="chat-log" class="bg-black/30 rounded-xl p-4 space-y-3 h-80 overflow-y-auto">
+            <p class="text-sm text-white/50">Say hello to begin testing responses.</p>
+          </div>
+          <form id="chat-form" class="flex gap-3">
+            <input type="text" id="chat-input" class="input-field" placeholder="Ask the agent anything..." />
+            <button id="chat-send" class="primary-btn" type="submit">Send</button>
+          </form>
+        </div>
+      </section>
+    </div>
+
+    <script>
+      const startupError = {{ startup_error|tojson }};
+      const state = {
+        userId: null,
+        profile: null,
+        chat: [],
+        pending: {
+          itinerary: false,
+          chat: false,
+        },
+      };
+
+      const els = {
+        status: document.getElementById("runtime-status"),
+        detail: document.getElementById("runtime-detail"),
+        activeUser: document.getElementById("active-user"),
+        profileJson: document.getElementById("profile-json"),
+        promptEditor: document.getElementById("prompt-editor"),
+        itinerary: document.getElementById("itinerary-output"),
+        toolLog: document.getElementById("tool-log"),
+        chatLog: document.getElementById("chat-log"),
+      };
+
+      function setItineraryLoading(isLoading) {
+        state.pending.itinerary = isLoading;
+        const btn = document.getElementById("itinerary-submit");
+        if (btn) {
+          btn.disabled = isLoading;
+          btn.textContent = isLoading ? "Generating..." : "Generate Itinerary";
+        }
+        if (isLoading && !els.itinerary.textContent.trim()) {
+          els.itinerary.textContent = "Gathering destination research...";
+        }
+      }
+
+      function setChatLoading(isLoading) {
+        state.pending.chat = isLoading;
+        const btn = document.getElementById("chat-send");
+        if (btn) {
+          btn.disabled = isLoading;
+          btn.textContent = isLoading ? "Sending..." : "Send";
+        }
+        renderChat();
+      }
+
+      function escapeHtml(value = "") {
+        return value
+          .replace(/&/g, "&amp;")
+          .replace(/</g, "&lt;")
+          .replace(/>/g, "&gt;")
+          .replace(/"/g, "&quot;")
+          .replace(/'/g, "&#39;");
+      }
+
+      function setStatus(message, tone = "info") {
+        const palette = {
+          info: ["Agent status", "text-white"],
+          success: ["Agent ready", "text-emerald-300"],
+          error: ["Issue detected", "text-rose-300"],
+        };
+        const [label, klass] = palette[tone] || palette.info;
+        els.status.textContent = label;
+        els.status.className = `text-lg font-semibold ${klass}`;
+        els.detail.textContent = message;
+      }
+
+      async function api(path, options = {}) {
+        const response = await fetch(path, {
+          headers: { "Content-Type": "application/json" },
+          ...options,
+        });
+        const data = await response.json().catch(() => ({}));
+        if (!response.ok) {
+          const message = data.error || "Request failed";
+          throw new Error(message);
+        }
+        return data;
+      }
+
+      function renderProfile(profile) {
+        if (!profile) {
+          els.profileJson.textContent = "No traveler selected.";
+          els.activeUser.textContent = "No traveler loaded";
+          return;
+        }
+        els.profileJson.textContent = JSON.stringify(profile, null, 2);
+        els.activeUser.textContent = `Traveler: ${profile.user_id}`;
+      }
+
+      function renderToolLog(items = []) {
+        if (!Array.isArray(items) || !items.length) {
+          els.toolLog.innerHTML = '<li class="text-white/50">No recent tool calls.</li>';
+          return;
+        }
+        els.toolLog.innerHTML = items
+          .map(
+            (entry) =>
+              `<li class="border border-white/10 rounded-lg px-3 py-2">${escapeHtml(entry.name)}: ${escapeHtml(
+                JSON.stringify(entry.details)
+              )}</li>`
+          )
+          .join("");
+      }
+
+      function renderChat() {
+        const logItems = state.chat
+          .map(
+            (entry) => `
+              <div class="flex flex-col gap-1">
+                <p class="text-xs uppercase tracking-[0.3em] text-white/40">${escapeHtml(entry.role)}</p>
+                <div class="bg-white/5 rounded-xl p-3 text-sm">${escapeHtml(entry.content)}</div>
+              </div>`
+          )
+          .join("");
+        const pendingBlock = state.pending.chat
+          ? `
+              <div class="flex flex-col gap-1 animate-pulse">
+                <p class="text-xs uppercase tracking-[0.3em] text-white/30">Agent</p>
+                <div class="bg-white/5 rounded-xl p-3 text-sm text-white/70">Drafting a reply...</div>
+              </div>`
+          : "";
+        if (!state.chat.length && !state.pending.chat) {
+          els.chatLog.innerHTML = '<p class="text-sm text-white/50">Say hello to begin testing responses.</p>';
+          return;
+        }
+        els.chatLog.innerHTML = logItems + pendingBlock;
+        els.chatLog.scrollTop = els.chatLog.scrollHeight;
+      }
+
+      async function refreshPrompt() {
+        const data = await api("/api/system-prompt");
+        els.promptEditor.value = data.prompt || "";
+      }
+
+      async function savePrompt(evt) {
+        evt.preventDefault();
+        try {
+          await api("/api/system-prompt", {
+            method: "PUT",
+            body: JSON.stringify({ prompt: els.promptEditor.value }),
+          });
+          setStatus("Prompt updated", "success");
+        } catch (err) {
+          setStatus(err.message, "error");
+        }
+      }
+
+      async function loadProfile(evt) {
+        evt.preventDefault();
+        const userId = document.getElementById("load-user").value.trim();
+        if (!userId) {
+          return setStatus("Provide a traveler id", "error");
+        }
+        try {
+          const data = await api(`/api/profile/${encodeURIComponent(userId)}`);
+          state.userId = userId;
+          state.profile = data.profile;
+          renderProfile(state.profile);
+          setStatus("Traveler profile hydrated", "success");
+        } catch (err) {
+          renderProfile(null);
+          setStatus(err.message, "error");
+        }
+      }
+
+      function formatList(value) {
+        if (!value) return [];
+        return value
+          .split(",")
+          .map((token) => token.trim())
+          .filter(Boolean);
+      }
+
+      async function createProfile(evt) {
+        evt.preventDefault();
+        const payload = {
+          user_id: document.getElementById("create-user").value.trim(),
+          budget: document.getElementById("create-budget").value.trim(),
+          interests: formatList(document.getElementById("create-interests").value),
+          preferred_months: formatList(document.getElementById("create-months").value),
+        };
+        if (!payload.user_id) {
+          return setStatus("user_id required", "error");
+        }
+        try {
+          const data = await api("/api/profile", { method: "POST", body: JSON.stringify(payload) });
+          state.userId = data.profile.user_id;
+          state.profile = data.profile;
+          renderProfile(state.profile);
+          setStatus("Profile saved to Redis", "success");
+        } catch (err) {
+          setStatus(err.message, "error");
+        }
+      }
+
+      async function refreshProfile() {
+        if (!state.userId) {
+          return setStatus("Load a traveler first", "error");
+        }
+        try {
+          const data = await api(`/api/profile/${encodeURIComponent(state.userId)}`);
+          state.profile = data.profile;
+          renderProfile(state.profile);
+          setStatus("Preferences refreshed", "success");
+        } catch (err) {
+          setStatus(err.message, "error");
+        }
+      }
+
+      async function updateProfile(evt) {
+        evt.preventDefault();
+        if (!state.userId) {
+          return setStatus("Load a traveler first", "error");
+        }
+        const payload = {};
+        const budget = document.getElementById("update-budget").value.trim();
+        const interests = document.getElementById("update-interests").value.trim();
+        const months = document.getElementById("update-months").value.trim();
+        if (budget) payload.budget = budget;
+        if (interests) payload.interests = formatList(interests);
+        if (months) payload.preferred_months = formatList(months);
+        if (!Object.keys(payload).length) {
+          return setStatus("Nothing to update", "info");
+        }
+        try {
+          const data = await api(`/api/profile/${encodeURIComponent(state.userId)}`, {
+            method: "PUT",
+            body: JSON.stringify(payload),
+          });
+          state.profile = data.profile;
+          renderProfile(state.profile);
+          setStatus("Preferences updated", "success");
+        } catch (err) {
+          setStatus(err.message, "error");
+        }
+      }
+
+      async function generateItinerary(evt) {
+        evt.preventDefault();
+        if (!state.userId) {
+          return setStatus("Load or create a traveler first", "error");
+        }
+        const payload = {
+          user_id: state.userId,
+          days: document.getElementById("trip-days").value || 3,
+          travel_month: document.getElementById("trip-month").value,
+        };
+        setItineraryLoading(true);
+        try {
+          const data = await api("/api/itinerary", {
+            method: "POST",
+            body: JSON.stringify(payload),
+          });
+          els.itinerary.textContent = data.itinerary;
+          renderToolLog(data.tools);
+          setStatus("Itinerary generated", "success");
+        } catch (err) {
+          setStatus(err.message, "error");
+        } finally {
+          setItineraryLoading(false);
+        }
+      }
+
+      async function sendChat(evt) {
+        evt.preventDefault();
+        const message = document.getElementById("chat-input").value.trim();
+        if (!message) {
+          return;
+        }
+        const entry = { role: state.userId ? `Traveler ${state.userId}` : "Traveler", content: message };
+        state.chat.push(entry);
+        renderChat();
+        setChatLoading(true);
+        document.getElementById("chat-input").value = "";
+        try {
+          const data = await api("/api/chat", {
+            method: "POST",
+            body: JSON.stringify({ user_id: state.userId, message }),
+          });
+          state.chat.push({ role: "Agent", content: data.reply });
+          renderChat();
+          setStatus("Chat updated", "success");
+        } catch (err) {
+          setStatus(err.message, "error");
+        } finally {
+          setChatLoading(false);
+        }
+      }
+
+      function clearChat() {
+        state.chat = [];
+        renderChat();
+      }
+
+      async function bootstrap() {
+        if (startupError) {
+          setStatus(startupError, "error");
+          return;
+        }
+        try {
+          await refreshPrompt();
+          const status = await api("/api/status");
+          setStatus(status.status === "ready" ? "Agent online" : "Agent warming up", "success");
+        } catch (err) {
+          setStatus(err.message, "error");
+        }
+      }
+
+      document.getElementById("save-prompt").addEventListener("click", savePrompt);
+      document.getElementById("load-form").addEventListener("submit", loadProfile);
+      document.getElementById("create-form").addEventListener("submit", createProfile);
+      document.getElementById("refresh-profile").addEventListener("click", refreshProfile);
+      document.getElementById("update-form").addEventListener("submit", updateProfile);
+      document.getElementById("itinerary-form").addEventListener("submit", generateItinerary);
+      document.getElementById("chat-form").addEventListener("submit", sendChat);
+      document.getElementById("clear-chat").addEventListener("click", clearChat);
+
+      bootstrap();
+    </script>
+  </body>
+</html>
